@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and syncs them.
 - `codes --stdout` prints the next unused recovery code alone, for
   programs.
+- `list FILTER` shows only the items with that text in a column.
+
+### Changed
+
+- `list` at a terminal fits the table to its width, cutting long URLs
+  first, instead of wrapping every row; piped, values stay whole.
+- `unlock` shows the titles the agent holds in columns, yours and the
+  ones made by programs apart; `status` gives their number.
 
 ## [0.1.0] - 2026-11-01
 

@@ -26,6 +26,7 @@ mod remote;
 mod session;
 mod store;
 mod sync;
+mod table;
 
 use error::Result;
 use session::Session;
@@ -113,6 +114,9 @@ enum Command {
     },
     /// List the items.
     List {
+        /// Only the items with this text in a column (title, kind,
+        /// username, URL…), in any case.
+        filter: Option<String>,
         /// What the unlock agent holds instead, without the master
         /// password: for programs.
         #[arg(long)]
@@ -524,8 +528,14 @@ fn run(command: Command) -> Result<()> {
                 codes(&query, list, false)
             }
         }
-        Command::List { agent_space: true } => list_through_agent(),
-        Command::List { agent_space: false } => list(),
+        Command::List {
+            filter,
+            agent_space: true,
+        } => list_through_agent(filter.as_deref()),
+        Command::List {
+            filter,
+            agent_space: false,
+        } => list(filter.as_deref()),
         Command::Show { query, reveal } => show(&query, reveal),
         Command::Get {
             query,
@@ -677,18 +687,10 @@ fn status() -> Result<()> {
             } else {
                 scope.to_owned()
             };
-            match response.titles {
-                Some(titles) if titles.is_empty() => {
-                    println!("Agent:  unlocked, {time}, {scope}: no item yet");
-                }
-                Some(titles) => {
-                    println!("Agent:  unlocked, {time}, {scope}: {}", titles.join(", "));
-                }
-                None => println!(
-                    "Agent:  unlocked, {time}, {} item(s)",
-                    response.items.unwrap_or(0)
-                ),
-            }
+            let items = response
+                .titles
+                .map_or(response.items.unwrap_or(0), |titles| titles.len());
+            println!("Agent:  unlocked, {time}, {scope}: {items} item(s)");
         }
         None => println!("Agent:  locked"),
     }
@@ -874,7 +876,7 @@ fn add_many() -> Result<()> {
 }
 
 /// Every item with what it holds — never the secrets themselves.
-fn list() -> Result<()> {
+fn list(filter: Option<&str>) -> Result<()> {
     let vault = unlock()?;
     let mut items = vault.items()?;
     items.sort_by_key(|(_, item)| item.title.to_lowercase());
@@ -886,12 +888,12 @@ fn list() -> Result<()> {
         .iter()
         .map(|(_, item)| list_row(item).to_vec())
         .collect();
-    print_table(&rows);
     let marked = items.iter().filter(|(_, i)| i.agent).count();
-    eprintln!(
+    let total = format!(
         "{} item(s); {marked} marked for the agent (`passforme unlock`).",
         items.len()
     );
+    print_table(rows, filter, &total);
     Ok(())
 }
 
@@ -937,39 +939,59 @@ fn list_row(item: &Item) -> [String; 6] {
     ]
 }
 
-/// The rows of `list_row` under their header, columns padded.
-fn print_table(rows: &[Vec<String>]) {
-    let header: Vec<String> = ["TITLE", "KIND", "USERNAME", "URL", "AGENT", "ALSO"]
-        .map(str::to_owned)
-        .to_vec();
-    let widths: Vec<usize> = (0..header.len())
-        .map(|c| {
-            std::iter::once(&header)
-                .chain(rows)
-                .filter_map(|r| r.get(c))
-                .map(|cell| cell.chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-    for row in std::iter::once(&header).chain(rows) {
-        let line: Vec<String> = row
-            .iter()
-            .zip(&widths)
-            .map(|(cell, &w)| format!("{cell:w$}"))
-            .collect();
-        println!("{}", line.join("  ").trim_end());
+/// The rows of `list_row` under their header, the ones matching `filter`
+/// when there is one, then a line of totals. At a terminal the table is
+/// made to fit its width: the URL loses `https://` and is cut first, then
+/// what else the item holds, the username and the title. Piped, nothing
+/// is cut, so that a program reads every value whole.
+fn print_table(mut rows: Vec<Vec<String>>, filter: Option<&str>, total: &str) {
+    const HEADER: [&str; 6] = ["TITLE", "KIND", "USERNAME", "URL", "AGENT", "ALSO"];
+    const URL: usize = 3;
+    let all = rows.len();
+    if let Some(filter) = filter {
+        let needle = filter.to_lowercase();
+        rows.retain(|row| row.iter().any(|cell| cell.to_lowercase().contains(&needle)));
+        if rows.is_empty() {
+            eprintln!("None of the {all} item(s) has '{filter}' in a column.");
+            return;
+        }
+    }
+    let width = table::terminal_width(std::io::stdout());
+    if width.is_some() {
+        for row in &mut rows {
+            if let Some(url) = row.get_mut(URL) {
+                let short = url.strip_prefix("https://").unwrap_or(url);
+                *url = short.strip_suffix('/').unwrap_or(short).to_owned();
+            }
+        }
+    }
+    for line in table::table(
+        &HEADER,
+        &rows,
+        &[(URL, 20), (5, 12), (2, 16), (0, 20)],
+        width,
+    ) {
+        println!("{line}");
+    }
+    match filter {
+        Some(filter) => eprintln!(
+            "{} of {all} item(s) have '{filter}' in a column.",
+            rows.len()
+        ),
+        None => eprintln!("{total}"),
     }
 }
 
 /// `list --agent-space`: what the unlock agent holds, asked of the agent.
-fn list_through_agent() -> Result<()> {
+fn list_through_agent(filter: Option<&str>) -> Result<()> {
     let response = ask_agent(&agent::Request::List)?;
-    let rows = response.rows.unwrap_or_default();
+    let mut rows = response.rows.unwrap_or_default();
+    rows.sort_by_key(|row| row.first().map(|title| title.to_lowercase()));
     if rows.is_empty() {
         eprintln!("The agent holds no item.");
     } else {
-        print_table(&rows);
+        let total = format!("The agent holds {} item(s).", rows.len());
+        print_table(rows, filter, &total);
     }
     Ok(())
 }
@@ -1401,7 +1423,7 @@ fn unlock_agent(duration: &str, names: &[String], writable: bool) -> Result<()> 
         selection,
         writable,
     };
-    let settled = settle_agent(&mut session, Restart::Start(plan))?;
+    let mut settled = settle_agent(&mut session, Restart::Start(plan))?;
     if settled.imported {
         session.sync_or_warn();
     }
@@ -1410,21 +1432,34 @@ fn unlock_agent(duration: &str, names: &[String], writable: bool) -> Result<()> 
     } else {
         "with no time limit (until a reboot or logout)".to_owned()
     };
-    if settled.held.is_empty() {
-        eprintln!("The agent holds no item yet, {how_long}. `passforme lock` empties it.");
+    let mode = if writable { ", writable" } else { "" };
+    let count = settled.held.len() + settled.made.len();
+    let width = table::terminal_width(std::io::stderr()).unwrap_or(80);
+    if count == 0 {
+        eprintln!("Agent unlocked {how_long}{mode}. It holds no item yet.");
     } else {
-        eprintln!(
-            "The agent holds {} item(s) {how_long}: {}. `passforme lock` empties it.",
-            settled.held.len(),
-            settled.held.join(", ")
-        );
+        eprintln!("Agent unlocked {how_long}{mode}. It holds {count} item(s):");
     }
+    for (heading, titles) in [
+        ("Marked by you", &mut settled.held),
+        ("Made by programs", &mut settled.made),
+    ] {
+        if titles.is_empty() {
+            continue;
+        }
+        titles.sort_by_key(|title| title.to_lowercase());
+        eprintln!("\n{heading} ({}):\n", titles.len());
+        for line in table::columns(titles, width) {
+            eprintln!("{line}");
+        }
+    }
+    eprintln!();
+    eprintln!("Programs read a value with `passforme get TITLE --stdout`.");
     if writable {
-        eprintln!(
-            "Writable: programs can add items with `passforme add TITLE --agent-space` and \
-             change the ones they added, never yours."
-        );
+        eprintln!("They add items with `passforme add TITLE --agent-space` and change");
+        eprintln!("only the ones they added, never yours.");
     }
+    eprintln!("`passforme lock` empties the agent.");
     Ok(())
 }
 
@@ -1477,8 +1512,10 @@ enum Restart {
 struct Settled {
     /// Whether the journal changed the vault (saved already).
     imported: bool,
-    /// Titles the (re)started agent holds.
+    /// Titles of the owner's items the (re)started agent holds.
     held: Vec<String>,
+    /// Titles of the agent-made items it holds.
+    made: Vec<String>,
 }
 
 /// Brings the agent journal into the vault and, as `restart` says,
@@ -1565,7 +1602,14 @@ fn settle_agent(session: &mut Session, restart: Restart) -> Result<Settled> {
     // Unlocked only now that the old journal is gone from its path: an
     // agent that was waiting to append finds that out and refuses.
     drop(journal);
-    settled.held = items.iter().map(|h| h.item.title.clone()).collect();
+    for held in &items {
+        let titles = if held.item.origin == Origin::Agent {
+            &mut settled.made
+        } else {
+            &mut settled.held
+        };
+        titles.push(held.item.title.clone());
+    }
     agent::start(
         &agent::Load {
             selection: plan.selection,
@@ -1575,12 +1619,10 @@ fn settle_agent(session: &mut Session, restart: Restart) -> Result<Settled> {
         plan.secs,
     )?;
     if !starting {
-        // Titles while they fit on a line; a count beyond that.
-        if settled.held.len() <= 8 {
-            eprintln!("Agent refreshed: {}.", settled.held.join(", "));
-        } else {
-            eprintln!("Agent refreshed: {} items.", settled.held.len());
-        }
+        eprintln!(
+            "Agent refreshed: {} item(s).",
+            settled.held.len() + settled.made.len()
+        );
     }
     Ok(settled)
 }

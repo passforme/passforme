@@ -80,7 +80,7 @@ passforme add TITLE --kind KIND [--file PATH]   # card, pin, crypto-seed…: ask
 passforme kinds                     # the kinds and what each holds
 passforme codes QUERY [--list | --stdout]  # copy (or print) the next unused recovery code, mark it used
 passforme add-many                  # label + secret, repeated; vault opened once, saved per item
-passforme list                      # table: user, URL, AGENT, what else it holds (no secrets)
+passforme list [FILTER]             # table: user, URL, AGENT, what else it holds (no secrets)
 passforme show QUERY [--reveal]     # secrets masked unless --reveal
 passforme get QUERY [--field FIELD] # clipboard, cleared after 30 s; FIELD: password (default),
                                     # username, url, totp, cvv, pin, number… or any field name
@@ -295,6 +295,21 @@ Decisions and why:
 - Items are only decrypted after the master password opens the vault key, and
   one item failing authentication aborts the listing: a tampered vault is
   reported, not partially shown.
+- **What a terminal is shown is laid out for it** (`crates/cli/src/table.rs`,
+  2026-12-05). `list` at a terminal fits its table to the width: the URL
+  loses `https://` and is cut first (to 20 characters at least), then
+  what else the item holds, the username, the title, each ending in `…`
+  where cut; `show` has every value whole. Piped, nothing is cut or
+  rewritten, so a program reading the table gets each value as stored.
+  Before, a long URL or title wrapped every row. `list FILTER` keeps the
+  rows with that text in any column, any case: what `list | grep` was
+  used for, with the header kept and the width still fitted. `unlock`
+  prints the titles the agent holds in columns, the owner's and the ones
+  made by programs apart, instead of one comma-separated line, and
+  `status` gives their number (`list --agent-space` names them). Control
+  characters in a cell are replaced before printing: an agent-made title
+  is written by a program and must not be able to move the cursor or
+  forge a row.
 
 ## Unlock agent (for programs that need a secret)
 
@@ -357,8 +372,8 @@ passforme lock                       # or wait for the time to run out
   class of their own: Agent space, below.) An agent
   whose status carries no selection is treated as "every marked item";
   tested.
-- `unlock` syncs first when linked. `status` lists what the agent holds and
-  for how long.
+- `unlock` syncs first when linked. `status` says how many items the agent
+  holds and for how long.
 - Rejected: implementing the freedesktop Secret Service (D-Bus). Any program
   of the session could ask it for anything, and it is far more code.
 
