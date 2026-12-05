@@ -35,6 +35,11 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    # The action reports what it finds as a check run; without this a
+    # mere warning (a yanked crate) fails the job on pushes to main.
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v7
       - uses: rustsec/audit-check@v2
