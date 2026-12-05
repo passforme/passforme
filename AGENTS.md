@@ -24,7 +24,7 @@ passforme add TITLE --kind KIND [--file PATH]   # card, pin, crypto-seed…: ask
 passforme kinds                     # the kinds and what each holds
 passforme codes QUERY [--list | --stdout]  # copy (or print) the next unused recovery code, mark it used
 passforme add-many                  # label + secret, repeated; vault opened once, saved per item
-passforme list                      # table: user, URL, AGENT, what else it holds (no secrets)
+passforme list [FILTER]             # table: user, URL, AGENT, what else it holds (no secrets)
 passforme show QUERY [--reveal]     # secrets masked unless --reveal
 passforme get QUERY [--field FIELD] # clipboard, cleared after 30 s; FIELD: password (default),
                                     # username, url, totp, cvv, pin, number… or any field name
